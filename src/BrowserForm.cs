@@ -33,6 +33,8 @@ namespace Arabara
         public bool SuspendPending;
         public bool MemoryTargetUnavailable;
         public bool Frozen;
+        // Reopened asleep from last time (see TabSession), not loaded yet.
+        public bool Restored;
         // In a call when last asked (see TrackCalls), and not to be frozen or suspended before this.
         public bool InCall;
         public DateTime CallUntil;
@@ -66,6 +68,8 @@ namespace Arabara
         private readonly Label status = new Label();
         private readonly Panel historyPanel = new Panel();
         private readonly ListBox historyList = new ListBox();
+        private readonly TextBox historySearch = new TextBox();
+        private readonly Label historyHeading = new Label();
         private readonly ToolTip tips = new ToolTip();
         private readonly Timer sleepTimer = new Timer();
         private readonly Timer saveTimer = new Timer();
@@ -167,7 +171,7 @@ namespace Arabara
             }
             sleepTimer.Tick += async delegate { await SleepDueTabsAsync(); };
             saveTimer.Interval = 1200;
-            saveTimer.Tick += delegate { saveTimer.Stop(); SaveHistory(); };
+            saveTimer.Tick += delegate { saveTimer.Stop(); SaveHistory(); SaveSession(); };
             // One-shot debounce. Do not hide a WebView during a transient focus change
             // to its own native menus, file chooser or permission dialog.
             focusTimer.Interval = 200;
@@ -185,8 +189,11 @@ namespace Arabara
             Activated += delegate { UpdateCaption(); };
             Deactivate += delegate { UpdateCaption(); };
             UpdateCaption();
+            // Last time's tabs come back asleep, then a start page opens after them. The first
+            // smoke run starts clean; the second (--reopen) checks the tabs the first one left.
+            int restored = preferences.RestoreTabs && (!smoke || reopen) ? RestoreSession() : 0;
             AddTab();
-            SetStatus(store.LoadWarning ?? "Ready  ·  HTTPS links only");
+            SetStatus(store.LoadWarning ?? (restored > 0 ? restored + (restored == 1 ? " tab" : " tabs") + " from last time, asleep until selected  ·  HTTPS links only" : "Ready  ·  HTTPS links only"));
         }
 
         // The tab strip's and toolbar's buttons are this tall (the rows are 34 and 38 pixels).
@@ -348,12 +355,61 @@ namespace Arabara
             historyList.ItemHeight = 56;
             historyList.IntegralHeight = false;
             historyList.DrawItem += DrawHistory;
-            historyList.DoubleClick += async delegate
+            historyList.DoubleClick += async delegate { await OpenHistoryEntryAsync(historyList.SelectedItem as HistoryEntry); };
+            historyList.KeyDown += async delegate(object sender, KeyEventArgs e)
             {
-                var entry = historyList.SelectedItem as HistoryEntry;
-                if (entry != null) await OpenAddressAsync(entry.Url);
+                if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await OpenHistoryEntryAsync(historyList.SelectedItem as HistoryEntry); }
+                else if (e.KeyCode == Keys.Escape || (e.KeyCode == Keys.Up && historyList.SelectedIndex <= 0))
+                { e.SuppressKeyPress = true; historySearch.Focus(); }
             };
-            var historyHeading = new Label { Text = "> HISTORY", Dock = DockStyle.Top, Height = 34, ForeColor = Accent };
+            historyHeading.Text = "> HISTORY";
+            historyHeading.Dock = DockStyle.Top;
+            historyHeading.Height = 34;
+            historyHeading.ForeColor = Accent;
+            // The search box: every word typed must be in a page's title or address, in any
+            // order, with or without Vietnamese accents. Enter opens the first page found.
+            var searchRow = new Panel { Dock = DockStyle.Top, Height = 38, Padding = new Padding(0, 0, 0, 8) };
+            var searchBox = new Panel { Dock = DockStyle.Fill, BackColor = Surface, Padding = new Padding(8, 5, 8, 2) };
+            var searchPrompt = new Label { Text = "FIND >", Dock = DockStyle.Left, Width = 60, ForeColor = Accent, TextAlign = ContentAlignment.TopLeft };
+            searchBox.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                using (var pen = new Pen(historySearch.Focused ? Accent : UiPalette.Border))
+                    e.Graphics.DrawRectangle(pen, 0, 0, searchBox.Width - 1, searchBox.Height - 1);
+            };
+            historySearch.Enter += delegate { searchBox.Invalidate(); };
+            historySearch.Leave += delegate { searchBox.Invalidate(); };
+            searchPrompt.Click += delegate { historySearch.Focus(); };
+            historySearch.BorderStyle = BorderStyle.None;
+            historySearch.Dock = DockStyle.Fill;
+            historySearch.BackColor = Surface;
+            historySearch.ForeColor = Ink;
+            historySearch.MaxLength = 200;
+            historySearch.AccessibleName = "Search history";
+            historySearch.TextChanged += delegate { PopulateHistory(); };
+            historySearch.KeyDown += async delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    await OpenHistoryEntryAsync((historyList.SelectedItem ?? (historyList.Items.Count > 0 ? historyList.Items[0] : null)) as HistoryEntry);
+                }
+                else if (e.KeyCode == Keys.Down && historyList.Items.Count > 0)
+                {
+                    e.SuppressKeyPress = true;
+                    historyList.Focus();
+                    historyList.SelectedIndex = Math.Min(historyList.Items.Count - 1, historyList.SelectedIndex + 1);
+                }
+                else if (e.KeyCode == Keys.Escape)
+                {
+                    e.SuppressKeyPress = true;
+                    if (historySearch.TextLength > 0) historySearch.Clear();
+                    else { historyPanel.Visible = false; address.Focus(); }
+                }
+            };
+            tips.SetToolTip(historySearch, "Words from a page's title or address, in any order; accents optional. Enter opens the first page found, Down moves into the list, Esc clears.");
+            searchBox.Controls.Add(historySearch);
+            searchBox.Controls.Add(searchPrompt);
+            searchRow.Controls.Add(searchBox);
             var clear = ButtonFor("CLEAR HISTORY", 140, delegate
             {
                 if (MessageBox.Show(this, "Clear Arabara's browsing history? Your sign-in sessions will be kept.", "History", MessageBoxButtons.YesNo) == DialogResult.Yes)
@@ -362,7 +418,10 @@ namespace Arabara
                 }
             });
             clear.Dock = DockStyle.Bottom;
+            // Docked from the last added: the button at the bottom, the heading at the top, the
+            // search box under it, and the list in what is left.
             historyPanel.Controls.Add(historyList);
+            historyPanel.Controls.Add(searchRow);
             historyPanel.Controls.Add(historyHeading);
             historyPanel.Controls.Add(clear);
             body.Controls.Add(viewport);
@@ -515,6 +574,46 @@ namespace Arabara
             if (tabs.Count == 0) { active = null; AddTab(); }
             else if (active == tab) SelectTab(tabs[Math.Min(index, tabs.Count - 1)]);
             ScheduleSleep();
+            SaveSoon();
+        }
+
+        // Reopens last time's tabs, asleep: each keeps its address and title and loads only
+        // when selected, like a tab frozen to save memory. Returns how many came back.
+        private int RestoreSession()
+        {
+            var saved = TabSession.Load(dataRoot);
+            foreach (var entry in saved)
+            {
+                var tab = AddTab();
+                // No start page behind a tab that is waiting for its own page.
+                foreach (var welcome in tab.Page.Controls.OfType<HomeView>().ToArray()) welcome.Dispose();
+                tab.Url = entry.Url;
+                tab.Title = entry.Title;
+                tab.Frozen = tab.Restored = true;
+                tab.Select.Text = "~ " + entry.Title;
+                tips.SetToolTip(tab.Select, "From last time. Select to load: " + entry.Url);
+            }
+            return saved.Count;
+        }
+
+        // The open tabs, for the next start (see TabSession); local folders and files are left out.
+        private void SaveSession()
+        {
+            if (!preferences.RestoreTabs) return;
+            try
+            {
+                TabSession.Save(dataRoot, tabs.Where(t => !t.Closed && !IsLocalPage(t.Url) && !IsFileUrl(t.Url))
+                    .Select(t => new SessionTab { Url = t.Url, Title = t.Title }).ToList());
+            }
+            catch (Exception ex) { if (!closing) SetStatus("Unable to save open tabs: " + ex.Message); }
+        }
+
+        // History and open tabs are written a moment after they change (and when Arabara closes).
+        private void SaveSoon()
+        {
+            if (closing) return;
+            saveTimer.Stop();
+            saveTimer.Start();
         }
 
         private static CoreWebView2 Core(BrowserTab tab)
@@ -995,7 +1094,8 @@ namespace Arabara
                 return;
             }
             string size = release.ZipSize > 0 ? " (" + (release.ZipSize + 1023) / 1024 + " KB)" : "";
-            if (MessageBox.Show(this, "Arabara " + version + " is available on GitHub" + size + ".\n\nDownload it and restart Arabara now? Open tabs will close; history, sign-ins and settings are kept.",
+            if (MessageBox.Show(this, "Arabara " + version + " is available on GitHub" + size + ".\n\nDownload it and restart Arabara now? History, sign-ins and settings are kept" +
+                (preferences.RestoreTabs ? ", and open tabs come back (asleep until selected)." : "; open tabs will close."),
                 "Update Arabara", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             updating = true;
             update.Enabled = false;
@@ -1258,18 +1358,38 @@ namespace Arabara
             tab.Select.Text = String.IsNullOrWhiteSpace(tab.Title) ? "New tab" : tab.Title;
             tips.SetToolTip(tab.Select, tab.Title);
             if (String.IsNullOrEmpty(tab.Url) || tab.Url == "about:blank") return;
-            SetStatus("Reloading a tab that was frozen to save memory…");
+            SetStatus(tab.Restored ? "Opening a tab from last time…" : "Reloading a tab that was frozen to save memory…");
+            tab.Restored = false;
             BeginInvoke(new Action(async delegate { if (active == tab && !tab.Closed && !closing) await OpenAddressAsync(tab.Url); }));
         }
 
-        private void ToggleHistory() { historyPanel.Visible = !historyPanel.Visible; if (historyPanel.Visible) PopulateHistory(); }
+        // Ctrl+H or HISTORY: the panel opens with its search box ready for typing.
+        private void ToggleHistory()
+        {
+            historyPanel.Visible = !historyPanel.Visible;
+            if (!historyPanel.Visible) return;
+            PopulateHistory();
+            historySearch.Focus();
+            historySearch.SelectAll();
+        }
 
+        // The history, or the pages matching the search box, newest first.
         private void PopulateHistory()
         {
+            string[] words = HistorySearch.Words(historySearch.Text);
+            var shown = store.Entries.Where(e => HistorySearch.Matches(e, words)).Cast<object>().ToArray();
             historyList.BeginUpdate();
             historyList.Items.Clear();
-            historyList.Items.AddRange(store.Entries.Cast<object>().ToArray());
+            historyList.Items.AddRange(shown);
             historyList.EndUpdate();
+            historyHeading.Text = words.Length == 0 ? "> HISTORY  //  " + store.Entries.Count + (store.Entries.Count == 1 ? " PAGE" : " PAGES")
+                : "> HISTORY  //  " + shown.Length + " FOUND";
+        }
+
+        private async Task OpenHistoryEntryAsync(HistoryEntry entry)
+        {
+            if (entry == null || closing || active == null) return;
+            await OpenAddressAsync(entry.Url);
         }
 
         private void DrawHistory(object sender, DrawItemEventArgs e)
@@ -1405,6 +1525,7 @@ namespace Arabara
             if (intro != null) { intro.Dispose(); intro = null; }
             if (curtain != null) { curtain.Dispose(); curtain = null; }
             SaveHistory();
+            SaveSession();
             DisposeMusic();
             foreach (var tab in tabs)
             {

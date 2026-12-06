@@ -654,7 +654,7 @@ namespace Arabara
                 }
             }
             if (!rails) return;
-            Rail(g, "ARABARA://HOME", "NODE " + info.Session + "  //  BUILD 0.7.1", 14, width, UiPalette.Accent, true);
+            Rail(g, "ARABARA://HOME", "NODE " + info.Session + "  //  BUILD 0.7.2", 14, width, UiPalette.Accent, true);
             // The footer's left text carries a spinner and is drawn per frame.
             Rail(g, "SYS > AWAITING INPUT  [|]", "41 52 41 42 41 52 41 // 0D 0A", height - 26, width, UiPalette.Muted, false);
             if (contentLeft < 86 || contentLeft >= 150) return; // wide pages show code columns instead

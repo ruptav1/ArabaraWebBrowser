@@ -251,6 +251,43 @@ namespace Arabara
                     catch (UnauthorizedAccessException) { }
                 }
                 log.AppendLine("PASS: Updates: release tags and JSON, newer releases only, program files swapped (or all put back on failure) and tidied afterwards.");
+                // History search: every word, in any order and case, accents optional.
+                var page = new HistoryEntry { Title = "Tiếng Việt – Đường lên đỉnh Olympia", Url = "https://vi.wikipedia.org/wiki/Olympia" };
+                foreach (string query in new[] { "tieng viet", "  OLYMPIA   duong  ", "wikipedia đỉnh", "Tiếng", "vi.wiki", "" })
+                    Require(HistorySearch.Matches(page, HistorySearch.Words(query)), "History search finds the page with \"" + query + "\"");
+                foreach (string query in new[] { "tieng anh", "youtube", "olympiad" })
+                    Require(!HistorySearch.Matches(page, HistorySearch.Words(query)), "History search does not find the page with \"" + query + "\"");
+                log.AppendLine("PASS: History search: words in any order and case, Vietnamese accents optional, every word required.");
+                // The tabs saved at close for the next start.
+                string sessionRoot = Path.Combine(Path.GetTempPath(), "arabara-session-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    Require(TabSession.Load(sessionRoot).Count == 0, "No saved tabs before the first close");
+                    TabSession.Save(sessionRoot, new[]
+                    {
+                        new SessionTab { Url = "https://discord.com/channels/@me", Title = "Discord" },
+                        new SessionTab { Url = "about:blank", Title = "New tab" },
+                        new SessionTab { Url = "", Title = "New tab" },
+                        new SessionTab { Url = "http://example.com/", Title = "Plain HTTP" },
+                        new SessionTab { Url = "https://" + BrowserForm.LocalHost + "/abc/view?p=D%3A%5C", Title = "D:\\" },
+                        new SessionTab { Url = "https://accounts.example.com/callback?code=secret&state=1", Title = "Signing in" },
+                        new SessionTab { Url = "https://music.youtube.com/", Title = null }
+                    });
+                    var saved = TabSession.Load(sessionRoot);
+                    Require(saved.Count == 3 && saved[0].Url == "https://discord.com/channels/@me" && saved[0].Title == "Discord" &&
+                        saved[1].Url == "https://accounts.example.com/callback" && saved[2].Url == "https://music.youtube.com/" && saved[2].Title == "music.youtube.com",
+                        "Saved tabs: HTTPS pages in order, sign-in codes stripped, blank tabs and local folders left out (" + String.Join(", ", saved.Select(t => t.Url)) + ")");
+                    File.WriteAllText(TabSession.PathIn(sessionRoot), "{not json");
+                    Require(TabSession.Load(sessionRoot).Count == 0, "An unreadable session file gives no tabs");
+                    TabSession.Save(sessionRoot, Enumerable.Range(0, 80).Select(i => new SessionTab { Url = "https://example.com/" + i, Title = "Page " + i }));
+                    Require(TabSession.Load(sessionRoot).Count == TabSession.Limit, "At most " + TabSession.Limit + " tabs are kept");
+                }
+                finally
+                {
+                    try { if (Directory.Exists(sessionRoot)) Directory.Delete(sessionRoot, true); }
+                    catch (IOException) { }
+                }
+                log.AppendLine("PASS: Open tabs saved for the next start: HTTPS pages in order, codes stripped, local folders and blank tabs left out, at most " + TabSession.Limit + ", a bad file ignored.");
                 log.AppendLine("ALL SELF-TESTS PASSED");
                 WriteResult("unit-tests.txt", log.ToString());
                 return 0;
@@ -558,6 +595,19 @@ window.ticks = 0; setInterval(() => window.ticks++, 500);
                     SelfTests.Require(await Core(first).ExecuteScriptAsync("localStorage.getItem('tyran_session_test')") == "\"retained\"", "Local storage after process restart");
                     record("PASS: Cookie and localStorage persisted across separate app processes.");
                     record("PASS: Memory-mode setting persisted across separate app processes.");
+                    // The tabs open when the first run closed came back asleep (WebView2 was not
+                    // started for them, see above) and one loads once selected.
+                    var back = tabs.FirstOrDefault(t => t.Url == "https://tyran.test/restore-me");
+                    SelfTests.Require(back != null && back.Frozen && back.Restored && back.View == null && back.Select.Text.StartsWith("~ ") && tabs.Last() == first,
+                        "Last time's tabs reopened asleep before a start page (" + String.Join(", ", tabs.Select(t => t.Url)) + ")");
+                    int reopened = tabs.Count - 1;
+                    SelectTab(back);
+                    var wake = Stopwatch.StartNew();
+                    while ((Core(back) == null || Core(back).Source != "https://tyran.test/restore-me") && wake.ElapsedMilliseconds < 15000) await Task.Delay(100);
+                    SelfTests.Require(!back.Frozen && !back.Restored && Core(back) != null && Core(back).Source == "https://tyran.test/restore-me", "Selecting a tab from last time loads it");
+                    record("PASS: " + reopened + " tab(s) from the first run reopened asleep (no WebView2 started for them); one loaded on selection in " + wake.ElapsedMilliseconds + " ms.");
+                    foreach (var old in tabs.Where(t => t != first).ToArray()) CloseTab(old);
+                    SelectTab(first);
                     SetLowMemoryMode(true, true);
                     SetPauseBackgroundVisuals(true, true);
                 }
@@ -721,6 +771,35 @@ window.ticks = 0; setInterval(() => window.ticks++, 500);
                         SelfTests.Require(SpinningMark.Scene == expected && SpinningMark.SceneFromSaved(BrowserPreferences.Load(dataRoot).BackdropScene) == SpinningMark.Scene, "Logo cycles and saves the background scene, skipping VIDEO LOOP and PICTURE without a file");
                     }
                     record("PASS: Logo cycles the background scenes (VIDEO LOOP and PICTURE only with a file" + (Edition.Public ? ", never in the public edition" : "") + ") and remembers the choice.");
+                    // History search in the panel: the page this run opened, found by its address.
+                    ToggleHistory();
+                    SelfTests.Require(historyPanel.Visible && historySearch.Focused, "History opens with its search box ready");
+                    historySearch.Text = "TYRAN   route";
+                    SelfTests.Require(historyList.Items.Count > 0 && historyList.Items.Cast<HistoryEntry>().All(h => h.Url.Contains("tyran.test") && h.Url.Contains("route")) &&
+                        historyHeading.Text.EndsWith(historyList.Items.Count + " FOUND"), "History search keeps the matching pages (" + historyList.Items.Count + ", " + historyHeading.Text + ")");
+                    historySearch.Text = "no such page anywhere";
+                    SelfTests.Require(historyList.Items.Count == 0 && historyHeading.Text.EndsWith(" 0 FOUND"), "History search with no match lists nothing");
+                    historySearch.Text = "route";
+                    using (var bitmap = new Bitmap(historyPanel.Width, historyPanel.Height))
+                    {
+                        historyPanel.DrawToBitmap(bitmap, new Rectangle(Point.Empty, historyPanel.Size));
+                        bitmap.Save(Path.Combine(SelfTests.ResultsRoot, "history-search.png"));
+                    }
+                    historySearch.Text = "";
+                    SelfTests.Require(historyList.Items.Count == store.Entries.Count, "Clearing the search lists the whole history again");
+                    ToggleHistory();
+                    record("PASS: History search in the panel (words in any order and case; nothing found lists nothing; cleared lists everything).");
+                    // Open tabs are saved for the next start: a page in a tab of its own, not a
+                    // local folder. The second run (--reopen) gets it back.
+                    var keptTab = AddTab();
+                    await EnsureTabAsync(keptTab);
+                    await NavigateTestAsync(keptTab, "https://tyran.test/restore-me");
+                    SaveSession();
+                    var session = TabSession.Load(dataRoot);
+                    SelfTests.Require(session.Any(t => t.Url == "https://tyran.test/restore-me") && !session.Any(t => t.Url.Contains(LocalHost)),
+                        "Open tabs saved for the next start, local folders left out (" + String.Join(", ", session.Select(t => t.Url + " " + t.Title)) + ")");
+                    SelectTab(first);
+                    record("PASS: Open tabs saved for the next start (" + session.Count + "), local folders left out.");
                     SetLowMemoryMode(false, true);
                     SetPauseBackgroundVisuals(false, true);
                     await Task.Delay(500);

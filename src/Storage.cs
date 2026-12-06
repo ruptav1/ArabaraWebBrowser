@@ -128,6 +128,86 @@ namespace Arabara
         }
     }
 
+    // History search: every word typed must appear in the page's title or address, in any
+    // order, ignoring case and Vietnamese accents ("tieng viet" finds "Tiếng Việt").
+    internal static class HistorySearch
+    {
+        private const System.Globalization.CompareOptions Loose = System.Globalization.CompareOptions.IgnoreCase |
+            System.Globalization.CompareOptions.IgnoreNonSpace | System.Globalization.CompareOptions.IgnoreWidth;
+        private static readonly System.Globalization.CompareInfo Compare = System.Globalization.CultureInfo.InvariantCulture.CompareInfo;
+
+        public static string[] Words(string query)
+        { return Fold(query ?? "").Split((char[])null, StringSplitOptions.RemoveEmptyEntries); }
+
+        public static bool Matches(HistoryEntry entry, string[] words)
+        {
+            if (words.Length == 0) return true;
+            string text = Fold((entry.Title ?? "") + " " + (entry.Url ?? ""));
+            foreach (string word in words) if (Compare.IndexOf(text, word, Loose) < 0) return false;
+            return true;
+        }
+
+        // Đ is a letter of its own, not D with a mark, so accents alone do not fold it.
+        private static string Fold(string text) { return text.Replace('đ', 'd').Replace('Đ', 'D'); }
+    }
+
+    // The tabs open when Arabara closed (address and title only), reopened asleep at the next
+    // start: nothing loads until a tab is selected. Kept as session.json beside the history,
+    // with the same rules: HTTPS pages only, sign-in codes and tokens stripped, no local files.
+    internal sealed class SessionTab
+    {
+        public string Url { get; set; }
+        public string Title { get; set; }
+    }
+
+    internal static class TabSession
+    {
+        public const int Limit = 50;
+
+        public static string PathIn(string root) { return Path.Combine(root, "session.json"); }
+
+        public static List<SessionTab> Keep(IEnumerable<SessionTab> tabs)
+        {
+            var kept = new List<SessionTab>();
+            foreach (var tab in tabs)
+            {
+                string safe = tab == null ? null : AddressPolicy.SafeHistoryUrl(tab.Url);
+                if (safe == null) continue;
+                var uri = new Uri(safe);
+                if (uri.Host.Equals(BrowserForm.LocalHost, StringComparison.OrdinalIgnoreCase)) continue;
+                string title = String.IsNullOrWhiteSpace(tab.Title) ? uri.Host : tab.Title.Trim();
+                kept.Add(new SessionTab { Url = safe, Title = title.Length > 240 ? title.Substring(0, 240) : title });
+                if (kept.Count == Limit) break;
+            }
+            return kept;
+        }
+
+        public static void Save(string root, IEnumerable<SessionTab> tabs)
+        {
+            Directory.CreateDirectory(root);
+            string path = PathIn(root), temporary = path + ".tmp";
+            File.WriteAllText(temporary, new JavaScriptSerializer().Serialize(Keep(tabs)), new UTF8Encoding(false));
+            if (File.Exists(path)) File.Replace(temporary, path, null);
+            else File.Move(temporary, path);
+        }
+
+        // An unreadable or tampered file gives no tabs rather than an error at start.
+        public static List<SessionTab> Load(string root)
+        {
+            string path = PathIn(root);
+            try
+            {
+                if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024) return new List<SessionTab>();
+                var data = new JavaScriptSerializer().Deserialize<List<SessionTab>>(File.ReadAllText(path));
+                return data == null ? new List<SessionTab>() : Keep(data);
+            }
+            catch (IOException) { return new List<SessionTab>(); }
+            catch (UnauthorizedAccessException) { return new List<SessionTab>(); }
+            catch (ArgumentException) { return new List<SessionTab>(); }
+            catch (InvalidOperationException) { return new List<SessionTab>(); }
+        }
+    }
+
     internal static class SleepPolicy
     {
         public static bool CanSuspend(bool visible, bool keepAlive, bool mediaLease, bool playingAudio, bool downloading)
@@ -170,7 +250,9 @@ namespace Arabara
         public string ThemeVideoId { get; set; }
         // Whether to look for a newer release on GitHub (see Updater).
         public bool CheckForUpdates { get; set; }
-        public BrowserPreferences() { CheckForUpdates = true; LowMemoryBackground = true; PauseBackgroundVisuals = true; LightYouTube = true; MusicVolume = 60; BackdropPictures = new List<PictureSetting>(); AdsAllowedSites = new List<string>(); }
+        // Whether the tabs open at close come back, asleep, at the next start (see TabSession).
+        public bool RestoreTabs { get; set; }
+        public BrowserPreferences() { CheckForUpdates = true; RestoreTabs = true; LowMemoryBackground = true; PauseBackgroundVisuals = true; LightYouTube = true; MusicVolume = 60; BackdropPictures = new List<PictureSetting>(); AdsAllowedSites = new List<string>(); }
 
         public static BrowserPreferences Load(string root)
         {

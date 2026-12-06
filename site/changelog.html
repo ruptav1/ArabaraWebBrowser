@@ -13,11 +13,29 @@
 <canvas id="wave" class="backdrop" aria-hidden="true"></canvas>
 
 <main class="log">
-  <nav><a class="button" href="index.html">[ &lt; BACK ]</a> <a class="button primary" href="downloads/Arabara-0.7.1.zip" download>[ DOWNLOAD 0.7.1 ]</a></nav>
+  <nav><a class="button" href="index.html">[ &lt; BACK ]</a> <a class="button primary" href="downloads/Arabara-0.7.2.zip" download>[ DOWNLOAD 0.7.2 ]</a></nav>
   <h1>CHANGELOG</h1>
 
   <article>
-    <h2>0.7.1 <span class="date">2026-11-20 // CURRENT</span></h2>
+    <h2>0.7.2 <span class="date">2026-12-06 // CURRENT</span></h2>
+
+    <h3>HISTORY SEARCH</h3>
+    <ul>
+      <li>HISTORY (Ctrl+H) opens with a FIND box ready: type words from a page's title or address, in any order, and the list keeps only the pages that have them all. Case and Vietnamese accents do not matter: "tieng viet" finds "Tiếng Việt".</li>
+      <li>Enter opens the first page found, Down moves into the list (Enter opens the page chosen), Esc clears the box and then closes the panel.</li>
+    </ul>
+
+    <h3>TABS COME BACK</h3>
+    <ul>
+      <li>The tabs open when Arabara closes come back at the next start, marked ~, with a start page after them. They come back asleep: nothing loads, and no memory is used, until you select one.</li>
+      <li>Kept: HTTPS pages only, without sign-in codes or tokens from their addresses. Not kept: blank tabs and local folders or files. At most 50 tabs.</li>
+      <li>The list is also saved a moment after a page opens or a tab closes, so tabs survive a crash, and they come back after an update installed with UPDATE.</li>
+      <li>To turn it off, set "RestoreTabs": false in %LOCALAPPDATA%\Arabara\preferences.json while Arabara is closed.</li>
+    </ul>
+  </article>
+
+  <article>
+    <h2>0.7.1 <span class="date">2026-11-20</span></h2>
 
     <h3>UPDATES</h3>
     <ul>
